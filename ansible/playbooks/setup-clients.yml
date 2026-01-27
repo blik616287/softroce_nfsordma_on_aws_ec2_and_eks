@@ -1,0 +1,10 @@
+---
+# Setup NFS clients only
+- name: Setup NFS Clients
+  hosts: nfs_clients
+  gather_facts: yes
+  roles:
+    - common
+    - efa
+    - softroce
+    - nfs-client

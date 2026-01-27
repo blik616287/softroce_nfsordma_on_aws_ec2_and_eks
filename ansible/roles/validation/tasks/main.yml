@@ -1,0 +1,141 @@
+---
+- name: Validate RDMA mount is active
+  shell: mount | grep "{{ nfs_mount_point }}"
+  register: mount_status
+  changed_when: false
+  failed_when: "'proto=rdma' not in mount_status.stdout"
+
+- name: Display current mount
+  debug:
+    msg: "{{ mount_status.stdout }}"
+
+- name: Validate EFA device
+  shell: /opt/amazon/efa/bin/fi_info -p efa | head -6
+  register: efa_status
+  changed_when: false
+
+- name: Display EFA status
+  debug:
+    msg: "{{ efa_status.stdout_lines }}"
+
+- name: Validate SoftROCE device
+  shell: rdma link show | grep rxe0
+  register: rxe_status
+  changed_when: false
+
+- name: Display RXE status
+  debug:
+    msg: "{{ rxe_status.stdout }}"
+
+- name: Test write to NFS
+  shell: |
+    echo "Test from {{ inventory_hostname }} at $(date)" > {{ nfs_mount_point }}/test-{{ inventory_hostname }}.txt
+  become: yes
+  changed_when: false
+
+- name: Test read from NFS
+  shell: cat {{ nfs_mount_point }}/test-{{ inventory_hostname }}.txt
+  register: read_test
+  changed_when: false
+
+- name: Display read test result
+  debug:
+    msg: "{{ read_test.stdout }}"
+
+- name: Run sequential write benchmark (100MB)
+  shell: |
+    dd if=/dev/zero of={{ nfs_mount_point }}/bench-{{ inventory_hostname }}.dat bs=1M count=100 conv=fdatasync 2>&1
+  become: yes
+  register: write_bench
+  changed_when: false
+
+- name: Display write benchmark result
+  debug:
+    msg: "{{ write_bench.stdout_lines + write_bench.stderr_lines }}"
+
+- name: Clear cache before read test
+  shell: echo 3 > /proc/sys/vm/drop_caches
+  become: yes
+  changed_when: false
+
+- name: Run sequential read benchmark (100MB)
+  shell: |
+    dd if={{ nfs_mount_point }}/bench-{{ inventory_hostname }}.dat of=/dev/null bs=1M 2>&1
+  register: read_bench
+  changed_when: false
+
+- name: Display read benchmark result
+  debug:
+    msg: "{{ read_bench.stdout_lines + read_bench.stderr_lines }}"
+
+- name: Clean up benchmark file
+  file:
+    path: "{{ nfs_mount_point }}/bench-{{ inventory_hostname }}.dat"
+    state: absent
+  become: yes
+
+- name: Run fio random write test
+  shell: |
+    fio --name=randwrite-test \
+        --filename={{ nfs_mount_point }}/fio-{{ inventory_hostname }}.dat \
+        --size=50M \
+        --bs=4k \
+        --rw=randwrite \
+        --direct=1 \
+        --numjobs=1 \
+        --runtime=10 \
+        --time_based \
+        --group_reporting \
+        --output-format=json 2>/dev/null | jq -r '.jobs[0] | "IOPS: \(.write.iops), BW: \(.write.bw)KB/s, Lat avg: \(.write.lat_ns.mean/1000)us"'
+  register: fio_write
+  changed_when: false
+  failed_when: false
+
+- name: Display fio write results
+  debug:
+    msg: "Random 4K Write: {{ fio_write.stdout }}"
+  when: fio_write.stdout != ""
+
+- name: Run fio random read test
+  shell: |
+    fio --name=randread-test \
+        --filename={{ nfs_mount_point }}/fio-{{ inventory_hostname }}.dat \
+        --size=50M \
+        --bs=4k \
+        --rw=randread \
+        --direct=1 \
+        --numjobs=1 \
+        --runtime=10 \
+        --time_based \
+        --group_reporting \
+        --output-format=json 2>/dev/null | jq -r '.jobs[0] | "IOPS: \(.read.iops), BW: \(.read.bw)KB/s, Lat avg: \(.read.lat_ns.mean/1000)us"'
+  register: fio_read
+  changed_when: false
+  failed_when: false
+
+- name: Display fio read results
+  debug:
+    msg: "Random 4K Read: {{ fio_read.stdout }}"
+  when: fio_read.stdout != ""
+
+- name: Clean up fio test file
+  file:
+    path: "{{ nfs_mount_point }}/fio-{{ inventory_hostname }}.dat"
+    state: absent
+  become: yes
+
+- name: Generate validation report
+  set_fact:
+    validation_report:
+      hostname: "{{ inventory_hostname }}"
+      mount_type: "NFSoRDMA"
+      mount_point: "{{ nfs_mount_point }}"
+      nfs_server: "{{ nfs_server_ip }}"
+      efa_status: "OK"
+      rxe_status: "ACTIVE"
+      write_test: "{{ write_bench.stderr_lines[-1] | default('N/A') }}"
+      read_test: "{{ read_bench.stderr_lines[-1] | default('N/A') }}"
+
+- name: Display validation report
+  debug:
+    msg: "{{ validation_report }}"

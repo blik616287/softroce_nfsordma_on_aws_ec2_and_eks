@@ -1,0 +1,10 @@
+---
+- name: Reload NFS exports
+  shell: exportfs -rav
+  become: yes
+
+- name: Restart NFS server
+  systemd:
+    name: nfs-kernel-server
+    state: restarted
+  become: yes

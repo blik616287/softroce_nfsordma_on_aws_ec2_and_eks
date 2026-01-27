@@ -1,0 +1,25 @@
+# AWS Configuration
+aws_profile = "default"
+aws_region  = "us-east-2"
+
+# Network - leave empty to use default VPC
+vpc_id    = ""
+subnet_id = ""
+
+# Instance Configuration
+instance_type = "c5n.9xlarge"
+key_name      = "nfs-efa-key"
+num_clients   = 1
+
+# NFS Volume Configuration
+nfs_volume_size       = 500
+nfs_volume_type       = "gp3"
+nfs_volume_iops       = 3000
+nfs_volume_throughput = 125
+
+# Security
+allowed_ssh_cidr = "0.0.0.0/0"  # Restrict this in production!
+
+# Tags
+environment = "dev"
+project     = "nfs-rdma"

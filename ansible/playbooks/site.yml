@@ -1,0 +1,27 @@
+---
+# Main playbook to setup complete NFSoRDMA infrastructure
+- name: Setup all hosts with common packages and EFA
+  hosts: all
+  gather_facts: yes
+  roles:
+    - common
+    - efa
+    - softroce
+
+- name: Configure NFS Server
+  hosts: nfs_servers
+  gather_facts: yes
+  roles:
+    - nfs-server
+
+- name: Configure NFS Clients
+  hosts: nfs_clients
+  gather_facts: yes
+  roles:
+    - nfs-client
+
+- name: Validate NFSoRDMA setup
+  hosts: nfs_clients
+  gather_facts: yes
+  roles:
+    - validation

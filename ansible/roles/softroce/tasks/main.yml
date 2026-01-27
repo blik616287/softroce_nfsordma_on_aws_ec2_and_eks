@@ -1,0 +1,84 @@
+---
+- name: Load rdma_rxe kernel module
+  modprobe:
+    name: rdma_rxe
+    state: present
+  become: yes
+
+- name: Persist rdma_rxe module
+  copy:
+    content: "rdma_rxe\n"
+    dest: /etc/modules-load.d/rdma_rxe.conf
+    mode: '0644'
+  become: yes
+
+- name: Get default network interface
+  shell: ip route | grep default | awk '{print $5}' | head -1
+  register: default_interface
+  changed_when: false
+
+- name: Check if RXE device already exists
+  shell: rdma link show 2>/dev/null | grep -q rxe0
+  register: rxe_exists
+  changed_when: false
+  failed_when: false
+
+- name: Create RXE device
+  shell: rdma link add rxe0 type rxe netdev {{ default_interface.stdout }}
+  become: yes
+  when: rxe_exists.rc != 0
+  register: rxe_create
+  failed_when: rxe_create.rc != 0 and 'File exists' not in rxe_create.stderr
+
+- name: Wait for RXE device to be ready
+  pause:
+    seconds: 2
+  when: rxe_exists.rc != 0
+
+- name: Verify RXE device is active
+  shell: rdma link show 2>/dev/null | grep rxe0
+  register: rxe_status
+  changed_when: false
+  failed_when: "'ACTIVE' not in rxe_status.stdout"
+  retries: 3
+  delay: 2
+  until: rxe_status.rc == 0
+
+- name: Display RXE status
+  debug:
+    msg: "{{ rxe_status.stdout }}"
+
+- name: Check RXE device capabilities
+  shell: ibv_devinfo -d rxe0 2>&1 | head -20
+  register: rxe_devinfo
+  changed_when: false
+
+- name: Display RXE device info
+  debug:
+    msg: "{{ rxe_devinfo.stdout_lines }}"
+
+- name: Create systemd service to recreate RXE on boot
+  copy:
+    content: |
+      [Unit]
+      Description=Create SoftROCE (RXE) device
+      After=network.target
+      Wants=network.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/bin/bash -c 'rdma link show rxe0 2>/dev/null || rdma link add rxe0 type rxe netdev {{ default_interface.stdout }}'
+      RemainAfterExit=yes
+
+      [Install]
+      WantedBy=multi-user.target
+    dest: /etc/systemd/system/softroce.service
+    mode: '0644'
+  become: yes
+
+- name: Enable SoftROCE service
+  systemd:
+    name: softroce
+    enabled: yes
+    daemon_reload: yes
+  become: yes

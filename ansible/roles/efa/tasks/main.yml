@@ -1,0 +1,45 @@
+---
+- name: Check if EFA is already installed
+  stat:
+    path: /opt/amazon/efa/bin/fi_info
+  register: efa_installed
+
+- name: Download EFA installer
+  get_url:
+    url: https://efa-installer.amazonaws.com/aws-efa-installer-latest.tar.gz
+    dest: /tmp/aws-efa-installer-latest.tar.gz
+    mode: '0644'
+  when: not efa_installed.stat.exists
+
+- name: Extract EFA installer
+  unarchive:
+    src: /tmp/aws-efa-installer-latest.tar.gz
+    dest: /tmp
+    remote_src: yes
+  when: not efa_installed.stat.exists
+
+- name: Install EFA
+  shell: |
+    cd /tmp/aws-efa-installer
+    ./efa_installer.sh -y
+  become: yes
+  when: not efa_installed.stat.exists
+  register: efa_install_result
+  failed_when: false  # EFA installer returns non-zero on ping test failure
+
+- name: Reload EFA kernel module
+  shell: |
+    modprobe -r efa || true
+    modprobe efa
+  become: yes
+  when: not efa_installed.stat.exists
+
+- name: Verify EFA device exists
+  shell: /opt/amazon/efa/bin/fi_info -p efa
+  register: efa_check
+  changed_when: false
+  failed_when: "'provider: efa' not in efa_check.stdout"
+
+- name: Display EFA info
+  debug:
+    msg: "{{ efa_check.stdout_lines[:10] }}"

@@ -1,0 +1,81 @@
+---
+- name: Install NFS client packages
+  apt:
+    name:
+      - nfs-common
+    state: present
+  become: yes
+
+- name: Load xprtrdma module
+  modprobe:
+    name: xprtrdma
+    state: present
+  become: yes
+
+- name: Persist xprtrdma module
+  copy:
+    content: |
+      rdma_cm
+      xprtrdma
+    dest: /etc/modules-load.d/nfs-rdma.conf
+    mode: '0644'
+  become: yes
+
+- name: Create NFS mount point
+  file:
+    path: "{{ nfs_mount_point }}"
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Wait for NFS server to be ready
+  wait_for:
+    host: "{{ nfs_server_ip }}"
+    port: 2049
+    timeout: 300
+
+- name: Test TCP mount first
+  shell: |
+    umount {{ nfs_mount_point }} 2>/dev/null || true
+    mount -t nfs -o vers=4.1 {{ nfs_server_ip }}:{{ nfs_export_path }} {{ nfs_mount_point }}
+  become: yes
+  register: tcp_mount
+  changed_when: false
+
+- name: Verify TCP mount works
+  shell: mount | grep "{{ nfs_mount_point }}"
+  register: mount_check
+  changed_when: false
+
+- name: Display TCP mount status
+  debug:
+    msg: "TCP mount successful: {{ mount_check.stdout }}"
+
+- name: Unmount TCP
+  mount:
+    path: "{{ nfs_mount_point }}"
+    state: unmounted
+  become: yes
+
+- name: Mount NFS via RDMA
+  shell: |
+    mount -t nfs -o proto=rdma,port=20049,vers=4.1 {{ nfs_server_ip }}:{{ nfs_export_path }} {{ nfs_mount_point }}
+  become: yes
+  register: rdma_mount
+
+- name: Verify RDMA mount
+  shell: mount | grep "{{ nfs_mount_point }}"
+  register: rdma_mount_check
+  changed_when: false
+  failed_when: "'proto=rdma' not in rdma_mount_check.stdout"
+
+- name: Display RDMA mount status
+  debug:
+    msg: "RDMA mount successful: {{ rdma_mount_check.stdout }}"
+
+- name: Add RDMA mount to fstab
+  lineinfile:
+    path: /etc/fstab
+    line: "{{ nfs_server_ip }}:{{ nfs_export_path }} {{ nfs_mount_point }} nfs proto=rdma,port=20049,vers=4.1,_netdev 0 0"
+    state: present
+  become: yes

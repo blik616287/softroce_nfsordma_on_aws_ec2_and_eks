@@ -1,0 +1,138 @@
+---
+- name: Install NFS server packages
+  apt:
+    name:
+      - nfs-kernel-server
+      - nfs-common
+    state: present
+  become: yes
+
+- name: Load svcrdma module
+  modprobe:
+    name: svcrdma
+    state: present
+  become: yes
+
+- name: Load xprtrdma module
+  modprobe:
+    name: xprtrdma
+    state: present
+  become: yes
+
+- name: Persist NFS RDMA modules
+  copy:
+    content: |
+      rdma_cm
+      svcrdma
+      xprtrdma
+    dest: /etc/modules-load.d/nfs-rdma.conf
+    mode: '0644'
+  become: yes
+
+- name: Wait for NFS data volume to be attached
+  wait_for:
+    path: /dev/nvme1n1
+    state: present
+    timeout: 300
+
+- name: Check if volume is already formatted
+  shell: blkid /dev/nvme1n1 | grep -q 'TYPE='
+  register: volume_formatted
+  changed_when: false
+  failed_when: false
+
+- name: Format NFS data volume
+  filesystem:
+    fstype: xfs
+    dev: /dev/nvme1n1
+  become: yes
+  when: volume_formatted.rc != 0
+
+- name: Create NFS mount point
+  file:
+    path: /nfs/data
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Mount NFS data volume
+  mount:
+    path: /nfs/data
+    src: /dev/nvme1n1
+    fstype: xfs
+    opts: defaults,nofail
+    state: mounted
+  become: yes
+
+- name: Create NFS exports directory
+  file:
+    path: "{{ nfs_export_path }}"
+    state: directory
+    mode: '0755'
+    owner: nobody
+    group: nogroup
+  become: yes
+
+- name: Configure NFS exports
+  template:
+    src: exports.j2
+    dest: /etc/exports
+    mode: '0644'
+  become: yes
+  notify: Reload NFS exports
+
+- name: Create NFS RDMA configuration
+  copy:
+    content: |
+      [nfsd]
+      rdma=y
+      rdma-port=20049
+    dest: /etc/nfs.conf.d/rdma.conf
+    mode: '0644'
+  become: yes
+  notify: Restart NFS server
+
+- name: Ensure NFS configuration directory exists
+  file:
+    path: /etc/nfs.conf.d
+    state: directory
+    mode: '0755'
+  become: yes
+
+- name: Enable and start rpcbind
+  systemd:
+    name: rpcbind
+    enabled: yes
+    state: started
+  become: yes
+
+- name: Enable and start NFS server
+  systemd:
+    name: nfs-kernel-server
+    enabled: yes
+    state: started
+  become: yes
+
+- name: Enable RDMA port listener
+  shell: echo "rdma 20049" > /proc/fs/nfsd/portlist
+  become: yes
+  changed_when: false
+  failed_when: false
+
+- name: Verify NFS exports
+  shell: showmount -e localhost
+  register: nfs_exports
+  changed_when: false
+
+- name: Display NFS exports
+  debug:
+    msg: "{{ nfs_exports.stdout_lines }}"
+
+- name: Verify NFS RDMA port
+  shell: cat /proc/fs/nfsd/portlist
+  register: nfs_ports
+  changed_when: false
+
+- name: Display NFS transport ports
+  debug:
+    msg: "{{ nfs_ports.stdout_lines }}"

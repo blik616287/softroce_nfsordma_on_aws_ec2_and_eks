@@ -1,0 +1,10 @@
+---
+# Setup NFS server only
+- name: Setup NFS Server
+  hosts: nfs_servers
+  gather_facts: yes
+  roles:
+    - common
+    - efa
+    - softroce
+    - nfs-server

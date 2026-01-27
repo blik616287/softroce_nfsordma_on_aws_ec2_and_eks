@@ -1,0 +1,7 @@
+---
+# Validate NFSoRDMA setup on all clients
+- name: Validate NFSoRDMA Setup
+  hosts: nfs_clients
+  gather_facts: yes
+  roles:
+    - validation

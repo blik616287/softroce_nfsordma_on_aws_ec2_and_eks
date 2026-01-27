@@ -1,0 +1,170 @@
+---
+# Comprehensive NFSoRDMA benchmark playbook
+- name: Run NFSoRDMA Benchmarks
+  hosts: nfs_clients
+  gather_facts: yes
+  vars:
+    benchmark_size_mb: 1024
+    fio_runtime: 60
+
+  tasks:
+    - name: Ensure mount is via RDMA
+      shell: mount | grep "{{ nfs_mount_point }}"
+      register: mount_check
+      changed_when: false
+      failed_when: "'proto=rdma' not in mount_check.stdout"
+
+    - name: Display mount type
+      debug:
+        msg: "{{ mount_check.stdout }}"
+
+    - name: "Benchmark - Sequential Write ({{ benchmark_size_mb }}MB)"
+      shell: |
+        sync
+        echo 3 > /proc/sys/vm/drop_caches
+        dd if=/dev/zero of={{ nfs_mount_point }}/seq-write-{{ inventory_hostname }}.dat \
+           bs=1M count={{ benchmark_size_mb }} conv=fdatasync 2>&1 | tail -1
+      become: yes
+      register: seq_write
+      changed_when: false
+
+    - name: Display sequential write result
+      debug:
+        msg: "Sequential Write: {{ seq_write.stdout }}"
+
+    - name: Clear caches
+      shell: echo 3 > /proc/sys/vm/drop_caches
+      become: yes
+      changed_when: false
+
+    - name: "Benchmark - Sequential Read ({{ benchmark_size_mb }}MB)"
+      shell: |
+        dd if={{ nfs_mount_point }}/seq-write-{{ inventory_hostname }}.dat \
+           of=/dev/null bs=1M 2>&1 | tail -1
+      register: seq_read
+      changed_when: false
+
+    - name: Display sequential read result
+      debug:
+        msg: "Sequential Read: {{ seq_read.stdout }}"
+
+    - name: Clean up sequential test file
+      file:
+        path: "{{ nfs_mount_point }}/seq-write-{{ inventory_hostname }}.dat"
+        state: absent
+      become: yes
+
+    - name: "Benchmark - FIO Random Write 4K ({{ fio_runtime }}s)"
+      shell: |
+        fio --name=randwrite \
+            --filename={{ nfs_mount_point }}/fio-{{ inventory_hostname }}.dat \
+            --size=1G \
+            --bs=4k \
+            --rw=randwrite \
+            --direct=1 \
+            --numjobs=4 \
+            --iodepth=32 \
+            --runtime={{ fio_runtime }} \
+            --time_based \
+            --group_reporting \
+            --output-format=json 2>/dev/null
+      register: fio_randwrite_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Parse FIO random write results
+      set_fact:
+        fio_randwrite: "{{ fio_randwrite_raw.stdout | from_json }}"
+      when: fio_randwrite_raw.stdout != ""
+
+    - name: Display FIO random write results
+      debug:
+        msg: |
+          Random 4K Write:
+            IOPS: {{ fio_randwrite.jobs[0].write.iops | default('N/A') }}
+            Bandwidth: {{ (fio_randwrite.jobs[0].write.bw | default(0) / 1024) | round(2) }} MB/s
+            Avg Latency: {{ (fio_randwrite.jobs[0].write.lat_ns.mean | default(0) / 1000000) | round(3) }} ms
+      when: fio_randwrite is defined
+
+    - name: "Benchmark - FIO Random Read 4K ({{ fio_runtime }}s)"
+      shell: |
+        fio --name=randread \
+            --filename={{ nfs_mount_point }}/fio-{{ inventory_hostname }}.dat \
+            --size=1G \
+            --bs=4k \
+            --rw=randread \
+            --direct=1 \
+            --numjobs=4 \
+            --iodepth=32 \
+            --runtime={{ fio_runtime }} \
+            --time_based \
+            --group_reporting \
+            --output-format=json 2>/dev/null
+      register: fio_randread_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Parse FIO random read results
+      set_fact:
+        fio_randread: "{{ fio_randread_raw.stdout | from_json }}"
+      when: fio_randread_raw.stdout != ""
+
+    - name: Display FIO random read results
+      debug:
+        msg: |
+          Random 4K Read:
+            IOPS: {{ fio_randread.jobs[0].read.iops | default('N/A') }}
+            Bandwidth: {{ (fio_randread.jobs[0].read.bw | default(0) / 1024) | round(2) }} MB/s
+            Avg Latency: {{ (fio_randread.jobs[0].read.lat_ns.mean | default(0) / 1000000) | round(3) }} ms
+      when: fio_randread is defined
+
+    - name: "Benchmark - FIO Mixed Read/Write 70/30 ({{ fio_runtime }}s)"
+      shell: |
+        fio --name=mixed \
+            --filename={{ nfs_mount_point }}/fio-{{ inventory_hostname }}.dat \
+            --size=1G \
+            --bs=4k \
+            --rw=randrw \
+            --rwmixread=70 \
+            --direct=1 \
+            --numjobs=4 \
+            --iodepth=32 \
+            --runtime={{ fio_runtime }} \
+            --time_based \
+            --group_reporting \
+            --output-format=json 2>/dev/null
+      register: fio_mixed_raw
+      changed_when: false
+      failed_when: false
+
+    - name: Parse FIO mixed results
+      set_fact:
+        fio_mixed: "{{ fio_mixed_raw.stdout | from_json }}"
+      when: fio_mixed_raw.stdout != ""
+
+    - name: Display FIO mixed results
+      debug:
+        msg: |
+          Mixed 70/30 Read/Write:
+            Read IOPS: {{ fio_mixed.jobs[0].read.iops | default('N/A') }}
+            Write IOPS: {{ fio_mixed.jobs[0].write.iops | default('N/A') }}
+            Total Bandwidth: {{ ((fio_mixed.jobs[0].read.bw | default(0) + fio_mixed.jobs[0].write.bw | default(0)) / 1024) | round(2) }} MB/s
+      when: fio_mixed is defined
+
+    - name: Clean up FIO test file
+      file:
+        path: "{{ nfs_mount_point }}/fio-{{ inventory_hostname }}.dat"
+        state: absent
+      become: yes
+
+    - name: Generate benchmark summary
+      debug:
+        msg: |
+          ============================================
+          NFSoRDMA BENCHMARK SUMMARY - {{ inventory_hostname }}
+          ============================================
+          Mount: {{ mount_check.stdout }}
+
+          Sequential Write: {{ seq_write.stdout }}
+          Sequential Read:  {{ seq_read.stdout }}
+          ============================================
