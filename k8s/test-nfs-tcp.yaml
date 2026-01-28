@@ -1,0 +1,145 @@
+---
+# Test Pod: NFS v3 over TCP
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nfs-v3-tcp-test
+  namespace: nfs-test
+  labels:
+    app: nfs-test
+    nfs-version: "v3"
+    transport: tcp
+spec:
+  containers:
+  - name: nfs-test
+    image: amazonlinux:2
+    command:
+    - /bin/bash
+    - -c
+    - |
+      set -ex
+
+      # Install NFS client
+      yum install -y nfs-utils
+
+      # Get config from environment
+      NFS_SERVER=${NFS_SERVER}
+      NFS_EXPORT=${NFS_EXPORT}
+      MOUNT_POINT=/mnt/nfs
+
+      mkdir -p $MOUNT_POINT
+
+      echo "=== Mounting NFS v3 over TCP ==="
+      mount -t nfs -o vers=3,proto=tcp,nolock ${NFS_SERVER}:${NFS_EXPORT} $MOUNT_POINT
+
+      echo "=== Mount info ==="
+      mount | grep nfs
+
+      echo "=== Testing write ==="
+      TEST_FILE="$MOUNT_POINT/test-nfsv3-tcp-$(hostname)-$(date +%s).txt"
+      echo "Test from $(hostname) at $(date)" > $TEST_FILE
+      cat $TEST_FILE
+
+      echo "=== Running dd write benchmark (50MB) ==="
+      dd if=/dev/zero of=$MOUNT_POINT/bench-nfsv3-tcp.dat bs=1M count=50 conv=fdatasync 2>&1
+
+      echo "=== Clearing cache ==="
+      sync
+      echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+
+      echo "=== Running dd read benchmark (50MB) ==="
+      dd if=$MOUNT_POINT/bench-nfsv3-tcp.dat of=/dev/null bs=1M 2>&1
+
+      echo "=== Cleanup ==="
+      rm -f $TEST_FILE $MOUNT_POINT/bench-nfsv3-tcp.dat
+
+      echo "=== NFS v3 TCP test complete ==="
+
+      # Keep pod running for inspection
+      sleep infinity
+    envFrom:
+    - configMapRef:
+        name: nfs-config
+    securityContext:
+      privileged: true
+    resources:
+      requests:
+        memory: "256Mi"
+        cpu: "250m"
+      limits:
+        memory: "512Mi"
+        cpu: "500m"
+  restartPolicy: Never
+
+---
+# Test Pod: NFS v4.1 over TCP
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nfs-v4-tcp-test
+  namespace: nfs-test
+  labels:
+    app: nfs-test
+    nfs-version: "v4"
+    transport: tcp
+spec:
+  containers:
+  - name: nfs-test
+    image: amazonlinux:2
+    command:
+    - /bin/bash
+    - -c
+    - |
+      set -ex
+
+      # Install NFS client
+      yum install -y nfs-utils
+
+      # Get config from environment
+      NFS_SERVER=${NFS_SERVER}
+      NFS_EXPORT=${NFS_EXPORT}
+      MOUNT_POINT=/mnt/nfs
+
+      mkdir -p $MOUNT_POINT
+
+      echo "=== Mounting NFS v4.1 over TCP ==="
+      mount -t nfs -o vers=4.1,proto=tcp ${NFS_SERVER}:${NFS_EXPORT} $MOUNT_POINT
+
+      echo "=== Mount info ==="
+      mount | grep nfs
+
+      echo "=== Testing write ==="
+      TEST_FILE="$MOUNT_POINT/test-nfsv4-tcp-$(hostname)-$(date +%s).txt"
+      echo "Test from $(hostname) at $(date)" > $TEST_FILE
+      cat $TEST_FILE
+
+      echo "=== Running dd write benchmark (50MB) ==="
+      dd if=/dev/zero of=$MOUNT_POINT/bench-nfsv4-tcp.dat bs=1M count=50 conv=fdatasync 2>&1
+
+      echo "=== Clearing cache ==="
+      sync
+      echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+
+      echo "=== Running dd read benchmark (50MB) ==="
+      dd if=$MOUNT_POINT/bench-nfsv4-tcp.dat of=/dev/null bs=1M 2>&1
+
+      echo "=== Cleanup ==="
+      rm -f $TEST_FILE $MOUNT_POINT/bench-nfsv4-tcp.dat
+
+      echo "=== NFS v4.1 TCP test complete ==="
+
+      # Keep pod running for inspection
+      sleep infinity
+    envFrom:
+    - configMapRef:
+        name: nfs-config
+    securityContext:
+      privileged: true
+    resources:
+      requests:
+        memory: "256Mi"
+        cpu: "250m"
+      limits:
+        memory: "512Mi"
+        cpu: "500m"
+  restartPolicy: Never

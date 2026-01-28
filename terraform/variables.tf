@@ -81,3 +81,28 @@ variable "num_clients" {
   type        = number
   default     = 1
 }
+
+# EKS Configuration
+variable "create_eks" {
+  description = "Whether to create an EKS cluster for testing"
+  type        = bool
+  default     = false
+}
+
+variable "eks_version" {
+  description = "Kubernetes version for EKS"
+  type        = string
+  default     = "1.29"
+}
+
+variable "eks_node_instance_type" {
+  description = "Instance type for EKS worker nodes (must support EFA for RDMA)"
+  type        = string
+  default     = "c5n.9xlarge"
+}
+
+variable "eks_node_count" {
+  description = "Number of EKS worker nodes"
+  type        = number
+  default     = 2
+}

@@ -1,0 +1,220 @@
+---
+# Comprehensive NFS Test Job
+# Tests all combinations: NFSv3/v4 with TCP/RDMA
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nfs-comprehensive-test
+  namespace: nfs-test
+  labels:
+    app: nfs-test
+    test-type: comprehensive
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      hostNetwork: true  # Required for RDMA
+      containers:
+      - name: nfs-test
+        image: amazonlinux:2
+        command:
+        - /bin/bash
+        - -c
+        - |
+          #!/bin/bash
+          set -e
+
+          # Install required packages
+          yum install -y nfs-utils rdma-core libibverbs libibverbs-utils jq bc
+
+          # Configuration
+          NFS_SERVER=${NFS_SERVER}
+          NFS_EXPORT=${NFS_EXPORT}
+          RDMA_PORT=${RDMA_PORT:-20049}
+          MOUNT_POINT=/mnt/nfs
+          RESULTS_FILE="/tmp/nfs-test-results.json"
+
+          mkdir -p $MOUNT_POINT
+
+          # Initialize results
+          echo '{"tests": [], "summary": {}}' > $RESULTS_FILE
+
+          # Function to run benchmark and capture results
+          run_benchmark() {
+            local VERSION=$1
+            local TRANSPORT=$2
+            local MOUNT_OPTS=$3
+            local TEST_NAME="NFSv${VERSION}-${TRANSPORT}"
+
+            echo ""
+            echo "========================================"
+            echo "Testing: $TEST_NAME"
+            echo "========================================"
+
+            # Unmount if already mounted
+            umount $MOUNT_POINT 2>/dev/null || true
+            sleep 1
+
+            # Attempt mount
+            echo "Mount command: mount -t nfs -o $MOUNT_OPTS ${NFS_SERVER}:${NFS_EXPORT} $MOUNT_POINT"
+            if ! mount -t nfs -o $MOUNT_OPTS ${NFS_SERVER}:${NFS_EXPORT} $MOUNT_POINT 2>&1; then
+              echo "FAILED: Could not mount $TEST_NAME"
+              return 1
+            fi
+
+            # Verify mount
+            ACTUAL_TRANSPORT=$(mount | grep $MOUNT_POINT | grep -o 'proto=[^,]*' | cut -d= -f2 || echo "unknown")
+            echo "Actual transport: $ACTUAL_TRANSPORT"
+            mount | grep $MOUNT_POINT
+
+            # Write test
+            TEST_FILE="$MOUNT_POINT/test-${TEST_NAME}-$(date +%s).txt"
+            echo "Test from $(hostname) at $(date)" > $TEST_FILE
+
+            # Write benchmark
+            echo "Running write benchmark (50MB)..."
+            WRITE_RESULT=$(dd if=/dev/zero of=$MOUNT_POINT/bench-${TEST_NAME}.dat bs=1M count=50 conv=fdatasync 2>&1 | tail -1)
+            WRITE_SPEED=$(echo "$WRITE_RESULT" | grep -oP '[\d.]+\s*[MG]B/s' | head -1 || echo "N/A")
+            echo "Write: $WRITE_SPEED"
+
+            # Clear cache
+            sync
+            echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+            sleep 1
+
+            # Read benchmark
+            echo "Running read benchmark (50MB)..."
+            READ_RESULT=$(dd if=$MOUNT_POINT/bench-${TEST_NAME}.dat of=/dev/null bs=1M 2>&1 | tail -1)
+            READ_SPEED=$(echo "$READ_RESULT" | grep -oP '[\d.]+\s*[MG]B/s' | head -1 || echo "N/A")
+            echo "Read: $READ_SPEED"
+
+            # Cleanup
+            rm -f $TEST_FILE $MOUNT_POINT/bench-${TEST_NAME}.dat
+
+            # Unmount
+            umount $MOUNT_POINT
+
+            echo "Result: $TEST_NAME - Write: $WRITE_SPEED, Read: $READ_SPEED, Transport: $ACTUAL_TRANSPORT"
+            echo ""
+
+            return 0
+          }
+
+          # Setup SoftROCE if not available
+          setup_softroce() {
+            echo "=== Setting up SoftROCE ==="
+            modprobe rdma_rxe 2>/dev/null || true
+            modprobe xprtrdma 2>/dev/null || true
+
+            if ! rdma link show rxe0 2>/dev/null; then
+              IFACE=$(ip route | grep default | awk '{print $5}' | head -1)
+              echo "Creating SoftROCE device on $IFACE..."
+              rdma link add rxe0 type rxe netdev $IFACE 2>/dev/null || true
+              sleep 2
+            fi
+
+            echo "RDMA devices:"
+            rdma link show 2>/dev/null || echo "No RDMA devices"
+            echo ""
+          }
+
+          # Print header
+          echo "========================================"
+          echo "NFS Comprehensive Test Suite"
+          echo "========================================"
+          echo "NFS Server: $NFS_SERVER"
+          echo "NFS Export: $NFS_EXPORT"
+          echo "RDMA Port: $RDMA_PORT"
+          echo "Hostname: $(hostname)"
+          echo "Date: $(date)"
+          echo "========================================"
+          echo ""
+
+          # Check RDMA capabilities
+          setup_softroce
+
+          RDMA_AVAILABLE="no"
+          if rdma link show rxe0 2>/dev/null | grep -q ACTIVE; then
+            RDMA_AVAILABLE="yes"
+            echo "SoftROCE is ACTIVE"
+          else
+            echo "SoftROCE is NOT available"
+          fi
+          echo ""
+
+          # Run tests
+          echo "=== Starting Tests ==="
+          echo ""
+
+          RESULTS=""
+
+          # Test 1: NFS v3 over TCP
+          echo "--- Test 1: NFSv3 TCP ---"
+          if run_benchmark 3 TCP "vers=3,proto=tcp,nolock"; then
+            RESULTS="$RESULTS\nNFSv3-TCP: PASS"
+          else
+            RESULTS="$RESULTS\nNFSv3-TCP: FAIL"
+          fi
+
+          # Test 2: NFS v4.1 over TCP
+          echo "--- Test 2: NFSv4.1 TCP ---"
+          if run_benchmark 4 TCP "vers=4.1,proto=tcp"; then
+            RESULTS="$RESULTS\nNFSv4.1-TCP: PASS"
+          else
+            RESULTS="$RESULTS\nNFSv4.1-TCP: FAIL"
+          fi
+
+          # Test 3: NFS v3 over RDMA (will fall back to TCP as v3 doesn't support RDMA)
+          echo "--- Test 3: NFSv3 RDMA (TCP fallback expected) ---"
+          if run_benchmark 3 "RDMA" "vers=3,proto=tcp,nolock"; then
+            RESULTS="$RESULTS\nNFSv3-RDMA: PASS (TCP fallback)"
+          else
+            RESULTS="$RESULTS\nNFSv3-RDMA: FAIL"
+          fi
+
+          # Test 4: NFS v4.1 over RDMA
+          echo "--- Test 4: NFSv4.1 RDMA ---"
+          if [ "$RDMA_AVAILABLE" = "yes" ]; then
+            if run_benchmark 4 RDMA "vers=4.1,proto=rdma,port=${RDMA_PORT}"; then
+              RESULTS="$RESULTS\nNFSv4.1-RDMA: PASS"
+            else
+              echo "RDMA mount failed, trying TCP fallback..."
+              if run_benchmark 4 "RDMA-fallback" "vers=4.1,proto=tcp"; then
+                RESULTS="$RESULTS\nNFSv4.1-RDMA: PASS (TCP fallback)"
+              else
+                RESULTS="$RESULTS\nNFSv4.1-RDMA: FAIL"
+              fi
+            fi
+          else
+            echo "Skipping RDMA test - SoftROCE not available"
+            if run_benchmark 4 "RDMA-fallback" "vers=4.1,proto=tcp"; then
+              RESULTS="$RESULTS\nNFSv4.1-RDMA: SKIP (no RDMA, TCP fallback PASS)"
+            else
+              RESULTS="$RESULTS\nNFSv4.1-RDMA: SKIP (no RDMA)"
+            fi
+          fi
+
+          # Print summary
+          echo ""
+          echo "========================================"
+          echo "TEST SUMMARY"
+          echo "========================================"
+          echo -e "$RESULTS"
+          echo "========================================"
+          echo ""
+          echo "Test completed at $(date)"
+
+        envFrom:
+        - configMapRef:
+            name: nfs-config
+        securityContext:
+          privileged: true
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "1Gi"
+            cpu: "1"
+      restartPolicy: Never

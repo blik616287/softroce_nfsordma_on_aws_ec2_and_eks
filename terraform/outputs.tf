@@ -82,3 +82,34 @@ resource "local_file" "ansible_inventory" {
   })
   filename = "${path.module}/../ansible/inventory/hosts.yml"
 }
+
+# EKS Outputs
+output "eks_cluster_name" {
+  description = "Name of the EKS cluster"
+  value       = var.create_eks ? aws_eks_cluster.this[0].name : null
+}
+
+output "eks_cluster_endpoint" {
+  description = "EKS cluster endpoint"
+  value       = var.create_eks ? aws_eks_cluster.this[0].endpoint : null
+}
+
+output "eks_kubeconfig_command" {
+  description = "Command to update kubeconfig"
+  value       = var.create_eks ? "aws --profile ${var.aws_profile} --region ${var.aws_region} eks update-kubeconfig --name ${aws_eks_cluster.this[0].name}" : null
+}
+
+output "eks_kubeconfig_file" {
+  description = "Path to generated kubeconfig file"
+  value       = var.create_eks ? local_file.kubeconfig[0].filename : null
+}
+
+output "eks_node_instance_ids" {
+  description = "Instance IDs of EKS nodes"
+  value       = var.create_eks ? aws_instance.eks_node[*].id : []
+}
+
+output "eks_node_ssh_commands" {
+  description = "SSH commands to connect to EKS nodes"
+  value       = var.create_eks ? [for i, ip in aws_instance.eks_node[*].public_ip : "ssh -i ${local_file.private_key.filename} ubuntu@${ip}" if ip != null] : []
+}
