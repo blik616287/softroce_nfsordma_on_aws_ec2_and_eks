@@ -1,0 +1,106 @@
+---
+# Setup and verify EFA on EKS nodes
+# Run after EKS nodes are up to ensure EFA is properly configured
+- name: Setup EKS nodes with EFA
+  hosts: eks_nodes
+  gather_facts: yes
+  become: yes
+
+  tasks:
+    - name: Wait for cloud-init to complete
+      command: cloud-init status --wait
+      changed_when: false
+      failed_when: false
+
+    - name: Check if EFA is installed
+      stat:
+        path: /opt/amazon/efa/bin/fi_info
+      register: efa_installed
+
+    - name: Install EFA if not present
+      block:
+        - name: Download EFA installer
+          get_url:
+            url: https://efa-installer.amazonaws.com/aws-efa-installer-latest.tar.gz
+            dest: /tmp/aws-efa-installer-latest.tar.gz
+            mode: '0644'
+
+        - name: Extract EFA installer
+          unarchive:
+            src: /tmp/aws-efa-installer-latest.tar.gz
+            dest: /tmp
+            remote_src: yes
+
+        - name: Install EFA
+          shell: |
+            cd /tmp/aws-efa-installer
+            ./efa_installer.sh -y
+          register: efa_install_result
+          failed_when: false
+      when: not efa_installed.stat.exists
+
+    - name: Load EFA and RDMA modules
+      modprobe:
+        name: "{{ item }}"
+        state: present
+      loop:
+        - efa
+        - ib_core
+        - ib_uverbs
+        - rdma_cm
+        - rdma_ucm
+        - rpcrdma
+      ignore_errors: yes
+
+    - name: Persist RDMA modules
+      copy:
+        dest: /etc/modules-load.d/efa-rdma.conf
+        content: |
+          efa
+          ib_core
+          ib_uverbs
+          rdma_cm
+          rdma_ucm
+          rpcrdma
+        mode: '0644'
+
+    - name: Verify EFA device exists
+      shell: /opt/amazon/efa/bin/fi_info -p efa 2>&1 | head -20
+      register: efa_check
+      changed_when: false
+      failed_when: false
+
+    - name: Display EFA info
+      debug:
+        msg: "{{ efa_check.stdout_lines }}"
+
+    - name: Check RDMA devices
+      shell: rdma link show
+      register: rdma_check
+      changed_when: false
+
+    - name: Display RDMA devices
+      debug:
+        msg: "{{ rdma_check.stdout_lines }}"
+
+    - name: Check IB devices
+      shell: ibv_devices
+      register: ibv_check
+      changed_when: false
+
+    - name: Display IB devices
+      debug:
+        msg: "{{ ibv_check.stdout_lines }}"
+
+    - name: Verify node is joined to EKS cluster
+      shell: kubectl get nodes
+      register: kubectl_check
+      changed_when: false
+      failed_when: false
+      become: no
+      delegate_to: localhost
+
+    - name: Display cluster nodes
+      debug:
+        msg: "{{ kubectl_check.stdout_lines }}"
+      when: kubectl_check.rc == 0

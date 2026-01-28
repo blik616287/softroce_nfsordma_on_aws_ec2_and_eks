@@ -1,0 +1,149 @@
+---
+# NFS RDMA Test Job using Ubuntu with EFA support
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nfs-rdma-test
+  namespace: nfs-test
+  labels:
+    app: nfs-test
+    test-type: rdma
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      hostNetwork: true
+      hostPID: true
+      nodeSelector:
+        node.kubernetes.io/efa: "true"
+      containers:
+      - name: nfs-test
+        image: ubuntu:22.04
+        command:
+        - /bin/bash
+        - -c
+        - |
+          #!/bin/bash
+          set -e
+
+          echo "========================================"
+          echo "NFS over RDMA (EFA) Test"
+          echo "========================================"
+
+          # Install packages
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            nfs-common rdma-core ibverbs-utils iproute2 kmod
+
+          # Start rpcbind for NFS
+          rpcbind || true
+          sleep 2
+
+          # Configuration
+          NFS_SERVER=${NFS_SERVER}
+          NFS_EXPORT=${NFS_EXPORT}
+          RDMA_PORT=${RDMA_PORT:-20049}
+          MOUNT_POINT=/mnt/nfs
+
+          mkdir -p $MOUNT_POINT
+
+          echo ""
+          echo "NFS Server: $NFS_SERVER"
+          echo "NFS Export: $NFS_EXPORT"
+          echo "RDMA Port: $RDMA_PORT"
+          echo ""
+
+          # Check host RDMA devices (EFA)
+          echo "=== Checking RDMA/EFA Devices ==="
+          rdma link show
+          echo ""
+
+          # Load NFS RDMA client module using nsenter (needs SoftROCE + rpcrdma)
+          echo "=== Loading NFS RDMA Modules ==="
+          nsenter -t 1 -m modprobe rdma_rxe || echo "rdma_rxe may already be loaded"
+          nsenter -t 1 -m modprobe rpcrdma || echo "rpcrdma may already be loaded"
+          nsenter -t 1 -m lsmod | grep -E "rpcrdma|rdma_rxe|efa" || true
+          echo ""
+
+          # Verify RDMA devices (need SoftROCE rxe0 for NFS RDMA)
+          echo "=== Verifying RDMA Devices ==="
+          rdma link show
+          echo ""
+
+          # Check for SoftROCE device (required for NFS RDMA)
+          if rdma link show 2>/dev/null | grep -q "rxe0.*ACTIVE"; then
+            echo "SoftROCE (rxe0) device found and ACTIVE - NFS RDMA will work!"
+          else
+            echo "WARNING: SoftROCE (rxe0) not found. NFS RDMA requires SoftROCE."
+            echo "EFA alone doesn't support NFS RDMA Connection Manager protocol."
+          fi
+          echo ""
+
+          # Test 1: NFSv4.1 over TCP (baseline)
+          echo "========================================"
+          echo "Test 1: NFSv4.1 over TCP (baseline)"
+          echo "========================================"
+          mount.nfs4 ${NFS_SERVER}:${NFS_EXPORT} $MOUNT_POINT -o vers=4.1
+          echo "Mount info:"
+          mount | grep $MOUNT_POINT
+          cat /proc/mounts | grep $MOUNT_POINT || true
+          echo ""
+          echo "Write benchmark (100MB):"
+          dd if=/dev/zero of=$MOUNT_POINT/tcp-test.dat bs=1M count=100 conv=fdatasync 2>&1 | tail -1
+          sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+          echo "Read benchmark (100MB):"
+          dd if=$MOUNT_POINT/tcp-test.dat of=/dev/null bs=1M 2>&1 | tail -1
+          rm -f $MOUNT_POINT/tcp-test.dat
+          umount $MOUNT_POINT
+          echo ""
+
+          # Test 2: NFSv4.1 over RDMA (EFA)
+          echo "========================================"
+          echo "Test 2: NFSv4.1 over RDMA (EFA)"
+          echo "========================================"
+          echo "Mounting with: proto=rdma,port=${RDMA_PORT}"
+          mount.nfs4 ${NFS_SERVER}:${NFS_EXPORT} $MOUNT_POINT -o vers=4.1,proto=rdma,port=${RDMA_PORT}
+
+          echo "Mount info:"
+          mount | grep $MOUNT_POINT
+          cat /proc/mounts | grep $MOUNT_POINT || true
+          PROTO=$(cat /proc/mounts | grep $MOUNT_POINT | grep -o 'proto=[^,]*' || echo "unknown")
+          echo "Transport: $PROTO"
+          echo ""
+
+          if echo "$PROTO" | grep -q "rdma"; then
+            echo "========================================"
+            echo "SUCCESS: NFS mounted via RDMA (EFA)!"
+            echo "========================================"
+          else
+            echo "WARNING: Mount succeeded but not using RDMA transport"
+          fi
+          echo ""
+
+          echo "Write benchmark (100MB):"
+          dd if=/dev/zero of=$MOUNT_POINT/rdma-test.dat bs=1M count=100 conv=fdatasync 2>&1 | tail -1
+          sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+          echo "Read benchmark (100MB):"
+          dd if=$MOUNT_POINT/rdma-test.dat of=/dev/null bs=1M 2>&1 | tail -1
+          rm -f $MOUNT_POINT/rdma-test.dat
+          umount $MOUNT_POINT
+          echo ""
+
+          echo "========================================"
+          echo "TEST COMPLETE"
+          echo "========================================"
+
+        envFrom:
+        - configMapRef:
+            name: nfs-config
+        securityContext:
+          privileged: true
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "1Gi"
+            cpu: "1"
+      restartPolicy: Never

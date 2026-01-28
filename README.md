@@ -1,88 +1,111 @@
 # NFS Server with EFA and NFSoRDMA on AWS
 
-This project deploys a self-managed NFS server on AWS EC2 with Elastic Fabric Adapter (EFA) and NFS over RDMA (NFSoRDMA) support using SoftROCE (RXE).
+This project deploys a self-managed NFS server on AWS EC2 with Elastic Fabric Adapter (EFA) and NFS over RDMA (NFSoRDMA) support using SoftROCE (RXE). Includes testing from both EC2 clients and Kubernetes (EKS) pods.
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                    AWS VPC (Default)                        │
-│  ┌─────────────────────────────────────────────────────┐   │
-│  │              Cluster Placement Group                 │   │
-│  │                                                      │   │
-│  │  ┌─────────────────┐      ┌─────────────────┐      │   │
-│  │  │   NFS Server    │      │   NFS Client    │      │   │
-│  │  │  c5n.9xlarge    │      │  c5n.9xlarge    │      │   │
-│  │  │                 │      │                 │      │   │
-│  │  │  EFA + RXE      │◄────►│  EFA + RXE      │      │   │
-│  │  │  (SoftROCE)     │ RDMA │  (SoftROCE)     │      │   │
-│  │  │                 │      │                 │      │   │
-│  │  │  500GB EBS      │      │                 │      │   │
-│  │  └─────────────────┘      └─────────────────┘      │   │
-│  └─────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                             AWS VPC (Default)                                │
+│  ┌────────────────────────────────────────────────────────────────────────┐  │
+│  │                      Cluster Placement Group                           │  │
+│  │                                                                        │  │
+│  │  ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐   │  │
+│  │  │   NFS Server    │    │   EC2 Client    │    │   EKS Nodes     │   │  │
+│  │  │  c5n.9xlarge    │    │  c5n.9xlarge    │    │  c5n.9xlarge    │   │  │
+│  │  │                 │    │                 │    │                 │   │  │
+│  │  │  EFA + RXE      │◄──►│  EFA + RXE      │    │  EFA + RXE      │   │  │
+│  │  │  (SoftROCE)     │RDMA│  (SoftROCE)     │    │  (SoftROCE)     │   │  │
+│  │  │                 │    │                 │    │                 │   │  │
+│  │  │  500GB EBS      │    │                 │    │  ┌───────────┐  │   │  │
+│  │  │  /nfs/data      │◄───┼─────────────────┼────┼──│  K8s Pod  │  │   │  │
+│  │  │                 │RDMA│                 │    │  │  NFS RDMA │  │   │  │
+│  │  └─────────────────┘    └─────────────────┘    │  └───────────┘  │   │  │
+│  │                                                └─────────────────┘   │  │
+│  └────────────────────────────────────────────────────────────────────────┘  │
+│                                                                              │
+│  ┌─────────────────────────────────────────┐                                │
+│  │           EKS Control Plane             │                                │
+│  └─────────────────────────────────────────┘                                │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
+
+## Performance Results
+
+### EC2 Client (NFS over RDMA)
+
+| Metric | Result |
+|--------|--------|
+| Sequential Write (100MB) | 379 MB/s |
+| Sequential Read (100MB) | 942 MB/s |
+| Transport | `proto=rdma,port=20049` |
+
+### Kubernetes Pod (NFS over RDMA)
+
+| Metric | TCP Baseline | RDMA |
+|--------|--------------|------|
+| Write (100MB) | 466 MB/s | 364 MB/s |
+| Read (100MB) | 1.2 GB/s | 729 MB/s |
+| Transport | `proto=tcp` | `proto=rdma` |
 
 ## Prerequisites
 
 - AWS CLI configured with appropriate profile
 - Terraform >= 1.0
 - Ansible >= 2.12
-- Python 3.x with boto3
+- kubectl (for EKS testing)
 
 ## Quick Start
 
-### Using Makefile (Recommended)
+### Deploy EC2 Infrastructure Only
 
 ```bash
-# Deploy everything (infrastructure + setup + validation)
-make all
+make apply         # Deploy NFS server + EC2 clients
+make setup         # Configure with Ansible (EFA, SoftROCE, NFS)
+make validate      # Run RDMA validation tests
+```
 
-# Or step by step:
+### Deploy with EKS (Full Stack)
+
+```bash
+make eks-deploy    # Deploy NFS server + EC2 clients + EKS cluster
+make setup         # Configure EC2 instances
+make eks-rdma-test # Run NFS RDMA test from K8s pod
+```
+
+### All Available Commands
+
+```bash
+# Infrastructure
 make init          # Initialize Terraform
 make plan          # Preview changes
-make apply         # Deploy infrastructure
-make setup         # Configure server and clients
-make validate      # Run validation tests
+make apply         # Deploy NFS server + EC2 clients
+make destroy       # Tear down all infrastructure
+
+# EC2 Configuration & Testing
+make setup         # Full Ansible setup (server + clients)
+make setup-server  # Configure NFS server only
+make setup-clients # Configure NFS clients only
+make validate      # Run RDMA validation tests
 make benchmark     # Run performance benchmarks
+
+# EKS (Kubernetes)
+make eks-deploy    # Deploy EKS with EFA nodes in placement group
+make eks-apply     # Add EKS to existing infrastructure
+make eks-destroy   # Destroy EKS cluster
+make eks-test      # Interactive test menu
+make eks-rdma-test # Run NFS RDMA test directly
+make eks-status    # Show cluster/node status
+make eks-verify-efa# Verify EFA on nodes
+make eks-logs      # Show test pod logs
+make eks-ssh       # Show SSH commands for EKS nodes
 
 # Utilities
 make ssh-server    # SSH to NFS server
 make ssh-client    # SSH to first client
 make inventory     # Show Ansible inventory
-make destroy       # Tear down infrastructure
 make clean         # Clean local files
-```
-
-### Manual Steps
-
-#### 1. Deploy Infrastructure with Terraform
-
-```bash
-cd terraform
-terraform init
-terraform plan
-terraform apply
-```
-
-#### 2. Configure with Ansible
-
-```bash
-cd ansible
-
-# Run full setup (server + clients + validation)
-ansible-playbook playbooks/site.yml
-
-# Or run individual playbooks:
-ansible-playbook playbooks/setup-server.yml
-ansible-playbook playbooks/setup-clients.yml
-ansible-playbook playbooks/validate.yml
-```
-
-#### 3. Run Benchmarks
-
-```bash
-ansible-playbook playbooks/benchmark.yml
+make help          # Show all commands
 ```
 
 ## Directory Structure
@@ -90,46 +113,56 @@ ansible-playbook playbooks/benchmark.yml
 ```
 .
 ├── terraform/
-│   ├── main.tf              # Main infrastructure
+│   ├── main.tf              # NFS server, EC2 clients, security groups
+│   ├── eks.tf               # EKS cluster with EFA-enabled nodes
 │   ├── variables.tf         # Input variables
 │   ├── outputs.tf           # Output values
 │   └── templates/
 │       └── inventory.tpl    # Ansible inventory template
 │
 ├── ansible/
-│   ├── ansible.cfg          # Ansible configuration
 │   ├── inventory/
 │   │   └── hosts.yml        # Generated by Terraform
 │   ├── playbooks/
-│   │   ├── site.yml         # Full setup playbook
-│   │   ├── setup-server.yml # Server only
-│   │   ├── setup-clients.yml# Clients only
-│   │   ├── validate.yml     # Validation tests
-│   │   └── benchmark.yml    # Performance benchmarks
+│   │   ├── site.yml         # Full setup
+│   │   ├── setup-server.yml
+│   │   ├── setup-clients.yml
+│   │   ├── validate.yml
+│   │   └── benchmark.yml
 │   └── roles/
 │       ├── common/          # Base packages
 │       ├── efa/             # EFA driver installation
-│       ├── softroce/        # SoftROCE (RXE) setup
-│       ├── nfs-server/      # NFS server config
-│       ├── nfs-client/      # NFS client config
-│       └── validation/      # Validation tests
+│       ├── softroce/        # SoftROCE (RXE) device setup
+│       ├── nfs-server/      # NFS server with svcrdma
+│       ├── nfs-client/      # NFS client with xprtrdma
+│       └── validation/      # RDMA tests and benchmarks
 │
-├── scripts/                 # Manual setup scripts (reference)
-├── Makefile                 # Convenience targets
+├── k8s/
+│   ├── namespace.yaml
+│   ├── configmap.yaml.tpl   # NFS server configuration
+│   ├── test-nfs-tcp.yaml    # TCP baseline tests
+│   ├── test-nfs-rdma-ubuntu.yaml  # RDMA test job
+│   └── test-all-job.yaml    # Comprehensive test job
+│
+├── scripts/
+│   └── run-eks-tests.sh     # Interactive EKS test runner
+├── Makefile
 └── README.md
 ```
-
-**Note:** The SSH key (`*.pem`) and Ansible inventory (`ansible/inventory/hosts.yml`) are generated by Terraform and excluded from version control via `.gitignore`.
 
 ## Components
 
 ### Terraform Resources
 
-- **Placement Group**: Cluster strategy for EFA
-- **Security Group**: NFS, RDMA, and SSH rules
-- **EC2 Instances**: Server and client(s) with EFA interfaces
-- **EBS Volume**: NFS data storage
-- **Elastic IPs**: Public access
+| Resource | Description |
+|----------|-------------|
+| Placement Group | Cluster strategy (required for EFA/RDMA) |
+| Security Groups | NFS, RDMA, EFA, and EKS rules |
+| NFS Server | c5n.9xlarge with EFA interface |
+| EC2 Clients | c5n.9xlarge with EFA in same placement group |
+| EKS Cluster | Kubernetes control plane |
+| EKS Nodes | Self-managed c5n.9xlarge with EFA in placement group |
+| EBS Volume | 500GB gp3 for NFS data |
 
 ### Ansible Roles
 
@@ -137,18 +170,39 @@ ansible-playbook playbooks/benchmark.yml
 |------|-------------|
 | `common` | Base packages (rdma-core, fio, etc.) |
 | `efa` | AWS EFA driver installation |
-| `softroce` | SoftROCE (RXE) device setup |
-| `nfs-server` | NFS server with RDMA support |
-| `nfs-client` | NFS client with RDMA mount |
-| `validation` | Tests and benchmarks |
+| `softroce` | SoftROCE (RXE) device creation |
+| `nfs-server` | NFS server with svcrdma module |
+| `nfs-client` | NFS client with xprtrdma + RDMA mount |
+| `validation` | RDMA verification and benchmarks |
 
-## NFSoRDMA Details
+### Kubernetes Test Jobs
+
+| Manifest | Description |
+|----------|-------------|
+| `test-nfs-rdma-ubuntu.yaml` | NFSv4.1 TCP vs RDMA comparison |
+| `test-nfs-tcp.yaml` | TCP-only baseline tests |
+| `test-all-job.yaml` | Comprehensive protocol tests |
+
+## NFSoRDMA Technical Details
 
 ### Why SoftROCE?
 
-AWS EFA uses a proprietary libfabric transport designed for MPI/NCCL workloads, not standard RDMA verbs. NFSoRDMA requires InfiniBand or RoCE, which AWS doesn't offer on standard instances.
+AWS EFA uses a proprietary libfabric transport designed for MPI/NCCL workloads. It does not support standard InfiniBand verbs required by NFSoRDMA.
 
-**SoftROCE (RXE)** provides software RDMA emulation over Ethernet, enabling NFSoRDMA protocol testing.
+**SoftROCE (RXE)** provides software RDMA emulation over Ethernet:
+- Creates a virtual RDMA device (`rxe0`) on the network interface
+- Implements RoCEv2 protocol in software
+- Enables NFSoRDMA protocol without hardware InfiniBand
+
+### Kernel Modules
+
+| Module | Side | Purpose |
+|--------|------|---------|
+| `efa` | Both | AWS EFA driver |
+| `rdma_rxe` | Both | SoftROCE implementation |
+| `svcrdma` | Server | NFS server RDMA transport |
+| `xprtrdma` | Client | NFS client RDMA transport |
+| `rpcrdma` | Both | RPC over RDMA |
 
 ### Mount Options
 
@@ -169,69 +223,99 @@ mount -t nfs -o vers=4.1 <server>:/nfs/data/exports /mnt/nfs
 | 111 | TCP/UDP | Portmapper |
 | 20048 | TCP/UDP | Mountd |
 
-## Customization
+## Configuration
 
-### Scaling Clients
-
-```hcl
-# In terraform.tfvars
-num_clients = 3
-```
-
-### Increasing Storage Performance
+### terraform.tfvars Examples
 
 ```hcl
-# In terraform.tfvars
+# AWS Configuration
+aws_profile = "myprofile"
+aws_region  = "us-east-2"
+
+# Scaling
+num_clients = 2
+
+# EKS
+create_eks             = true
+eks_version            = "1.29"
+eks_node_instance_type = "c5n.9xlarge"
+eks_node_count         = 2
+
+# Storage Performance
 nfs_volume_type       = "gp3"
 nfs_volume_size       = 1000
 nfs_volume_iops       = 16000
 nfs_volume_throughput = 1000
 ```
 
-### Using Different Instance Types
+### EFA-Capable Instance Types
 
-EFA-capable instance types:
-- `c5n.9xlarge`, `c5n.18xlarge`
+- `c5n.9xlarge`, `c5n.18xlarge` (recommended)
 - `c6in.32xlarge`
 - `m5n.24xlarge`
 - `hpc6a.48xlarge`, `hpc7a.96xlarge`
-
-## Cleanup
-
-```bash
-cd terraform
-terraform destroy
-```
 
 ## Troubleshooting
 
 ### Check EFA Status
 ```bash
 fi_info -p efa
+# Should show: provider: efa, protocol: FI_PROTO_EFA
 ```
 
 ### Check SoftROCE Status
 ```bash
-rdma link show rxe0
-ibv_devinfo -d rxe0
+rdma link show
+# Should show: rxe0/1 state ACTIVE physical_state LINK_UP
 ```
 
-### Check NFS RDMA Ports
+### Check NFS RDMA Port (Server)
 ```bash
 cat /proc/fs/nfsd/portlist
+# Should include: rdma 20049
 ```
 
-### Verify RDMA Mount
+### Verify RDMA Mount (Client)
 ```bash
-mount | grep rdma
+mount | grep nfs
 # Should show: proto=rdma,port=20049
+```
+
+### Check Kernel Modules
+```bash
+lsmod | grep -E "rpcrdma|rdma_rxe|svcrdma|xprtrdma"
+```
+
+### EKS Node Issues
+
+If EKS nodes don't join the cluster:
+```bash
+# Check aws-auth ConfigMap
+kubectl get configmap aws-auth -n kube-system -o yaml
+
+# Check node logs
+ssh -i nfs-efa-key.pem ubuntu@<node-ip> "sudo journalctl -u kubelet -n 50"
 ```
 
 ## Cost Considerations
 
-- **c5n.9xlarge**: ~$1.944/hour on-demand
-- **500GB gp3**: ~$40/month
-- Consider Spot instances for non-production (60-70% savings)
+| Resource | Cost (us-east-2) |
+|----------|------------------|
+| c5n.9xlarge | ~$1.944/hour on-demand |
+| 500GB gp3 | ~$40/month |
+| EKS Control Plane | $0.10/hour |
+
+Consider Spot instances for non-production (60-70% savings).
+
+## Cleanup
+
+```bash
+# Destroy everything
+make destroy
+
+# Or with EKS
+cd terraform && terraform destroy -var="create_eks=true"
+```
 
 ## License
 

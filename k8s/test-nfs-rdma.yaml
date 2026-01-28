@@ -1,0 +1,190 @@
+---
+# Test Pod: NFS v3 over RDMA (SoftROCE)
+# Note: NFS v3 doesn't officially support RDMA, but we test the attempt
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nfs-v3-rdma-test
+  namespace: nfs-test
+  labels:
+    app: nfs-test
+    nfs-version: "v3"
+    transport: rdma
+spec:
+  hostNetwork: true  # Required for RDMA
+  containers:
+  - name: nfs-test
+    image: amazonlinux:2
+    command:
+    - /bin/bash
+    - -c
+    - |
+      set -ex
+
+      # Install required packages
+      yum install -y nfs-utils rdma-core libibverbs libibverbs-utils
+
+      # Get config from environment
+      NFS_SERVER=${NFS_SERVER}
+      NFS_EXPORT=${NFS_EXPORT}
+      MOUNT_POINT=/mnt/nfs
+
+      mkdir -p $MOUNT_POINT
+
+      echo "=== Checking RDMA devices ==="
+      rdma link show || echo "No RDMA devices found"
+      ibv_devices || echo "No IB devices"
+
+      echo "=== Loading NFS RDMA module ==="
+      modprobe xprtrdma || echo "xprtrdma module not available"
+
+      echo "=== Attempting NFS v3 over RDMA ==="
+      echo "Note: NFSv3 doesn't support RDMA transport, falling back to TCP"
+
+      # NFSv3 doesn't support RDMA, so this will use TCP
+      mount -t nfs -o vers=3,proto=tcp,nolock ${NFS_SERVER}:${NFS_EXPORT} $MOUNT_POINT
+
+      echo "=== Mount info ==="
+      mount | grep nfs
+
+      echo "=== Testing write ==="
+      TEST_FILE="$MOUNT_POINT/test-nfsv3-rdma-$(hostname)-$(date +%s).txt"
+      echo "Test from $(hostname) at $(date) - NFSv3 (TCP fallback)" > $TEST_FILE
+      cat $TEST_FILE
+
+      echo "=== Running dd write benchmark (50MB) ==="
+      dd if=/dev/zero of=$MOUNT_POINT/bench-nfsv3-rdma.dat bs=1M count=50 conv=fdatasync 2>&1
+
+      echo "=== Clearing cache ==="
+      sync
+      echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+
+      echo "=== Running dd read benchmark (50MB) ==="
+      dd if=$MOUNT_POINT/bench-nfsv3-rdma.dat of=/dev/null bs=1M 2>&1
+
+      echo "=== Cleanup ==="
+      rm -f $TEST_FILE $MOUNT_POINT/bench-nfsv3-rdma.dat
+
+      echo "=== NFS v3 RDMA test complete (used TCP fallback) ==="
+
+      # Keep pod running for inspection
+      sleep infinity
+    envFrom:
+    - configMapRef:
+        name: nfs-config
+    securityContext:
+      privileged: true
+    resources:
+      requests:
+        memory: "256Mi"
+        cpu: "250m"
+      limits:
+        memory: "512Mi"
+        cpu: "500m"
+  restartPolicy: Never
+
+---
+# Test Pod: NFS v4.1 over RDMA (SoftROCE)
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nfs-v4-rdma-test
+  namespace: nfs-test
+  labels:
+    app: nfs-test
+    nfs-version: "v4"
+    transport: rdma
+spec:
+  hostNetwork: true  # Required for RDMA
+  containers:
+  - name: nfs-test
+    image: amazonlinux:2
+    command:
+    - /bin/bash
+    - -c
+    - |
+      set -ex
+
+      # Install required packages
+      yum install -y nfs-utils rdma-core libibverbs libibverbs-utils
+
+      # Get config from environment
+      NFS_SERVER=${NFS_SERVER}
+      NFS_EXPORT=${NFS_EXPORT}
+      MOUNT_POINT=/mnt/nfs
+      RDMA_PORT=${RDMA_PORT}
+
+      mkdir -p $MOUNT_POINT
+
+      echo "=== Checking RDMA devices ==="
+      rdma link show || echo "No RDMA devices found"
+      ibv_devices || echo "No IB devices"
+
+      echo "=== Loading NFS RDMA module ==="
+      modprobe xprtrdma || echo "xprtrdma module not available"
+
+      # Check if SoftROCE is available on host
+      if ! rdma link show rxe0 2>/dev/null; then
+        echo "SoftROCE (rxe0) not found, attempting to create..."
+        modprobe rdma_rxe || true
+        IFACE=$(ip route | grep default | awk '{print $5}' | head -1)
+        rdma link add rxe0 type rxe netdev $IFACE 2>/dev/null || echo "Could not create rxe0"
+        sleep 2
+      fi
+
+      echo "=== RDMA devices after setup ==="
+      rdma link show || true
+      ibv_devinfo -d rxe0 2>/dev/null || echo "rxe0 not available"
+
+      echo "=== Attempting NFS v4.1 over RDMA ==="
+      if rdma link show rxe0 2>/dev/null | grep -q ACTIVE; then
+        echo "SoftROCE is active, mounting with RDMA..."
+        mount -t nfs -o vers=4.1,proto=rdma,port=${RDMA_PORT} ${NFS_SERVER}:${NFS_EXPORT} $MOUNT_POINT || {
+          echo "RDMA mount failed, falling back to TCP"
+          mount -t nfs -o vers=4.1,proto=tcp ${NFS_SERVER}:${NFS_EXPORT} $MOUNT_POINT
+        }
+      else
+        echo "SoftROCE not available, using TCP"
+        mount -t nfs -o vers=4.1,proto=tcp ${NFS_SERVER}:${NFS_EXPORT} $MOUNT_POINT
+      fi
+
+      echo "=== Mount info ==="
+      mount | grep nfs
+      TRANSPORT=$(mount | grep $MOUNT_POINT | grep -o 'proto=[^,]*' || echo "unknown")
+      echo "Transport: $TRANSPORT"
+
+      echo "=== Testing write ==="
+      TEST_FILE="$MOUNT_POINT/test-nfsv4-rdma-$(hostname)-$(date +%s).txt"
+      echo "Test from $(hostname) at $(date) - Transport: $TRANSPORT" > $TEST_FILE
+      cat $TEST_FILE
+
+      echo "=== Running dd write benchmark (50MB) ==="
+      dd if=/dev/zero of=$MOUNT_POINT/bench-nfsv4-rdma.dat bs=1M count=50 conv=fdatasync 2>&1
+
+      echo "=== Clearing cache ==="
+      sync
+      echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+
+      echo "=== Running dd read benchmark (50MB) ==="
+      dd if=$MOUNT_POINT/bench-nfsv4-rdma.dat of=/dev/null bs=1M 2>&1
+
+      echo "=== Cleanup ==="
+      rm -f $TEST_FILE $MOUNT_POINT/bench-nfsv4-rdma.dat
+
+      echo "=== NFS v4.1 RDMA test complete ==="
+
+      # Keep pod running for inspection
+      sleep infinity
+    envFrom:
+    - configMapRef:
+        name: nfs-config
+    securityContext:
+      privileged: true
+    resources:
+      requests:
+        memory: "256Mi"
+        cpu: "250m"
+      limits:
+        memory: "512Mi"
+        cpu: "500m"
+  restartPolicy: Never
