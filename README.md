@@ -319,4 +319,4 @@ cd terraform && terraform destroy -var="create_eks=true"
 
 ## License
 
-MIT
+[MIT](LICENSE) © 2026 Martin Forde <mforde84@gmail.com>, [Blik Labs](https://bliklabs.com).
